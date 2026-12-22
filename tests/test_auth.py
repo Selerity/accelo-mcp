@@ -1086,3 +1086,18 @@ class TestRefreshConcurrency:
             await auth2._refresh_token_flow()
         assert auth2._refresh_token == "newer-refresh"
         await auth2.close()
+
+
+class TestInvalidate:
+    """AuthManager.invalidate() forces the next get_token() to re-acquire."""
+
+    def test_invalidate_discards_cached_token(self, mock_config):
+        auth = AuthManager(mock_config)
+        auth._token = "cached"
+        auth._expires_at = 9999999999.0
+        assert auth._is_valid()
+
+        auth.invalidate()
+
+        assert auth._token is None
+        assert not auth._is_valid()

@@ -223,6 +223,11 @@ class AuthManager:
         """Close the HTTP client."""
         await self._http.aclose()
 
+    def invalidate(self) -> None:
+        """Discard the cached access token so the next ``get_token()`` acquires a new one."""
+        self._token = None
+        self._expires_at = 0
+
     def _is_valid(self) -> bool:
         """Check if current token is valid (exists and not expired with 60s buffer)."""
         return self._token is not None and time.time() < (self._expires_at - 60)

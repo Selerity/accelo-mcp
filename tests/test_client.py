@@ -512,3 +512,58 @@ class TestAcceloClientJsonBody:
 
         request = route.calls[0].request
         assert "application/x-www-form-urlencoded" not in request.headers.get("content-type", "")
+
+
+class _StubAuth:
+    """A token source that is not an AuthManager: the contract is get_token/invalidate/close."""
+
+    def __init__(self) -> None:
+        self.invalidated = 0
+        self.closed = False
+
+    async def get_token(self) -> str:
+        return "stub-token"
+
+    def invalidate(self) -> None:
+        self.invalidated += 1
+
+    async def close(self) -> None:
+        self.closed = True
+
+
+class TestEmbedding:
+    """AcceloClient used with a caller-supplied token source and HTTP client."""
+
+    @pytest.mark.asyncio
+    async def test_supplied_http_client_is_not_closed(self, mock_config):
+        http = httpx.AsyncClient()
+        client = AcceloClient(_StubAuth(), mock_config, http=http)
+        await client.close()
+        assert not http.is_closed
+        await http.aclose()
+
+    @pytest.mark.asyncio
+    async def test_own_http_client_is_closed(self, mock_config):
+        client = AcceloClient(_StubAuth(), mock_config)
+        http = client._http
+        await client.close()
+        assert http.is_closed
+
+    @respx.mock
+    @pytest.mark.asyncio
+    async def test_401_invalidates_through_the_public_method(self, mock_config):
+        auth = _StubAuth()
+        client = AcceloClient(auth, mock_config)
+        responses = iter(
+            [
+                httpx.Response(401, json={"meta": {"status": "invalid_client"}}),
+                httpx.Response(200, json={"meta": {"status": "ok"}, "response": []}),
+            ]
+        )
+        respx.get(f"{mock_config.base_url}/staff").mock(side_effect=lambda r: next(responses))
+
+        result = await client.get("/staff")
+        await client.close()
+
+        assert result["response"] == []
+        assert auth.invalidated == 1

@@ -5,11 +5,10 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-from typing import Any
+from typing import Any, Protocol
 
 import httpx
 
-from .auth import AuthManager
 from .config import AcceloConfig
 
 logger = logging.getLogger(__name__)
@@ -38,6 +37,25 @@ class RateLimitError(AcceloAPIError):
         super().__init__("too_many_requests", message, 429)
 
 
+class TokenSource(Protocol):
+    """What ``AcceloClient`` needs from its token source.
+
+    ``AuthManager`` satisfies this; so does any other object with the same three methods.
+    """
+
+    async def get_token(self) -> str:
+        """Return a valid access token, acquiring or refreshing one if needed."""
+        ...
+
+    def invalidate(self) -> None:
+        """Discard the cached access token so the next ``get_token()`` acquires a new one."""
+        ...
+
+    async def close(self) -> None:
+        """Release any resources the token source holds."""
+        ...
+
+
 class AcceloClient:
     """Async wrapper around Accelo's REST API.
 
@@ -47,17 +65,16 @@ class AcceloClient:
 
     def __init__(
         self,
-        auth: AuthManager,
+        auth: TokenSource,
         config: AcceloConfig,
         http: httpx.AsyncClient | None = None,
     ):
         """Create a client.
 
-        ``auth`` is anything with ``get_token()``, ``invalidate()`` and ``close()``:
-        normally an ``AuthManager``, or another token source when this client is
-        embedded in a larger application. Pass ``http`` to share one connection
-        pool between several clients; a pool passed in is owned by the caller and
-        ``close()`` does not close it.
+        ``auth`` is a ``TokenSource``: normally an ``AuthManager``, or another
+        token source when this client is embedded in a larger application.
+        Pass ``http`` to share one connection pool between several clients; a
+        pool passed in is owned by the caller and ``close()`` does not close it.
         """
         self._auth = auth
         self._base_url = config.base_url

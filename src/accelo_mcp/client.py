@@ -5,11 +5,10 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-from typing import Any
+from typing import Any, Protocol
 
 import httpx
 
-from .auth import AuthManager
 from .config import AcceloConfig
 
 logger = logging.getLogger(__name__)
@@ -38,6 +37,25 @@ class RateLimitError(AcceloAPIError):
         super().__init__("too_many_requests", message, 429)
 
 
+class TokenSource(Protocol):
+    """What ``AcceloClient`` needs from its token source.
+
+    ``AuthManager`` satisfies this; so does any other object with the same three methods.
+    """
+
+    async def get_token(self) -> str:
+        """Return a valid access token, acquiring or refreshing one if needed."""
+        ...
+
+    def invalidate(self) -> None:
+        """Discard the cached access token so the next ``get_token()`` acquires a new one."""
+        ...
+
+    async def close(self) -> None:
+        """Release any resources the token source holds."""
+        ...
+
+
 class AcceloClient:
     """Async wrapper around Accelo's REST API.
 
@@ -45,10 +63,23 @@ class AcceloClient:
     and parameter serialization.
     """
 
-    def __init__(self, auth: AuthManager, config: AcceloConfig):
+    def __init__(
+        self,
+        auth: TokenSource,
+        config: AcceloConfig,
+        http: httpx.AsyncClient | None = None,
+    ):
+        """Create a client.
+
+        ``auth`` is a ``TokenSource``: normally an ``AuthManager``, or another
+        token source when this client is embedded in a larger application.
+        Pass ``http`` to share one connection pool between several clients; a
+        pool passed in is owned by the caller and ``close()`` does not close it.
+        """
         self._auth = auth
         self._base_url = config.base_url
-        self._http = httpx.AsyncClient(
+        self._owns_http = http is None
+        self._http = http or httpx.AsyncClient(
             timeout=30.0,
             limits=httpx.Limits(max_connections=10, max_keepalive_connections=5),
         )
@@ -57,8 +88,9 @@ class AcceloClient:
         self.rate_reset: float = 0
 
     async def close(self):
-        """Close HTTP client and auth manager."""
-        await self._http.aclose()
+        """Close the HTTP client (unless it was supplied by the caller) and the auth source."""
+        if self._owns_http:
+            await self._http.aclose()
         await self._auth.close()
 
     async def get(self, path: str, params: dict[str, Any] | None = None) -> dict:
@@ -182,8 +214,7 @@ class AcceloClient:
         # Handle 401 — refresh token and retry once
         if response.status_code == 401 and _retry:
             logger.info("Got 401, refreshing token and retrying")
-            self._auth._token = None  # Force re-acquisition
-            self._auth._expires_at = 0
+            self._auth.invalidate()  # Force re-acquisition
             return await self._request(
                 method, path, params=params, data=data, json=json, _retry=False
             )
